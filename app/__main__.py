@@ -17,12 +17,13 @@ from .handlers import router
 from .services.scheduler import scheduler_loop
 
 
-BOT_VERSION = "1.1.1"
+BOT_VERSION = "1.1.2"
 
 
 BOT_COMMANDS = [
     BotCommand(command="menu", description="Abrir el menú interactivo"),
     BotCommand(command="recordar", description="Crear un recordatorio"),
+    BotCommand(command="editar", description="Editar un recordatorio"),
     BotCommand(command="cancelar", description="Cancelar un recordatorio"),
     BotCommand(command="hoy", description="Ver los recordatorios de hoy"),
     BotCommand(command="semana", description="Ver los próximos siete días"),

@@ -228,3 +228,92 @@ def parse_reminder(raw_text: str, timezone_name: str):
     if parsed <= now:
         raise ValueError("La fecha indicada ya ha pasado. Comprueba el día y la hora.")
     return description, parsed, recurrence
+
+
+# --------------------------------------------------------------------------
+# Edicion (v1.1.2): interpretar solo fecha o solo hora
+# --------------------------------------------------------------------------
+def parse_date_value(text: str, timezone_name: str, base: datetime) -> datetime:
+    """Interpreta una fecha y conserva la hora actual del recordatorio.
+
+    Acepta «15/12/2026», «15-12-2026», «15/12», «mañana», «pasado mañana»,
+    «el próximo lunes», «16 de noviembre de 2026» y lenguaje natural.
+    Si el texto incluye hora («15/12/2026 18:30»), se respeta.
+    """
+    tz = ZoneInfo(timezone_name)
+    now = datetime.now(tz)
+    raw = (text or "").strip()
+    if not raw:
+        raise ValueError("Escribe una fecha.")
+
+    low = raw.lower().strip(". ")
+    time_value = _extract_time(raw)[0]
+    hour, minute = time_value if time_value else (base.hour, base.minute)
+
+    fecha = None
+    if low == "hoy":
+        fecha = now.date()
+    elif low in ("mañana", "manana"):
+        fecha = now.date() + timedelta(days=1)
+    elif low in ("pasado mañana", "pasado manana"):
+        fecha = now.date() + timedelta(days=2)
+    else:
+        explicit = _explicit_date(raw, now)
+        if explicit:
+            fecha = explicit[0].date()
+        else:
+            # DD/MM sin año: se usa el año actual o el siguiente si ya pasó.
+            short = re.search(r"\b(\d{1,2})[/-](\d{1,2})\b", raw)
+            if short:
+                day, month = int(short.group(1)), int(short.group(2))
+                try:
+                    fecha = datetime(now.year, month, day).date()
+                except ValueError as exc:
+                    raise ValueError("Esa fecha no existe.") from exc
+                if fecha < now.date():
+                    try:
+                        fecha = datetime(now.year + 1, month, day).date()
+                    except ValueError as exc:
+                        raise ValueError("Esa fecha no existe.") from exc
+            else:
+                try:
+                    from dateparser.search import search_dates
+                    matches = search_dates(
+                        raw,
+                        languages=["es"],
+                        settings={
+                            "TIMEZONE": timezone_name,
+                            "RETURN_AS_TIMEZONE_AWARE": True,
+                            "RELATIVE_BASE": now,
+                            "PREFER_DATES_FROM": "future",
+                        },
+                    )
+                except ImportError as exc:
+                    raise ValueError("No he entendido la fecha.") from exc
+                if not matches:
+                    raise ValueError(
+                        "No he entendido la fecha. Prueba «15/12/2026», «mañana» o «el lunes»."
+                    )
+                fecha = matches[0][1].date()
+
+    return datetime(fecha.year, fecha.month, fecha.day, hour, minute, tzinfo=tz)
+
+
+def parse_time_value(text: str, base: datetime) -> datetime:
+    """Interpreta una hora y la aplica sobre la fecha actual del recordatorio."""
+    raw = (text or "").strip()
+    if not raw:
+        raise ValueError("Escribe una hora.")
+
+    value = _extract_time(raw)[0]
+    if value is None:
+        simple = re.fullmatch(r"(\d{1,2})\s*h?", raw, re.IGNORECASE)
+        if simple:
+            value = (int(simple.group(1)), 0)
+    if value is None:
+        raise ValueError("No he entendido la hora. Prueba «18:30», «9h» o «mediodía».")
+
+    hour, minute = value
+    if hour > 23 or minute > 59:
+        raise ValueError("La hora indicada no es válida.")
+    return base.replace(hour=hour, minute=minute, second=0, microsecond=0)

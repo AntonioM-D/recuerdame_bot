@@ -8,6 +8,10 @@ from pathlib import Path
 import aiosqlite
 
 
+# Centinela para distinguir "no modificar este campo" de "dejarlo vacio".
+SIN_CAMBIOS = object()
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS reminders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -489,6 +493,100 @@ class Database:
             await db.commit()
             return cur.rowcount > 0
 
+
+    async def update_reminder(
+        self,
+        reminder_id: int,
+        user_id: int,
+        description: str | None = None,
+        due_at: datetime | None = None,
+        note=SIN_CAMBIOS,
+        tags=SIN_CAMBIOS,
+    ) -> bool:
+        """Edita descripción, fecha, nota y etiquetas conservando el resto.
+
+        - Mantiene siempre el mismo id.
+        - `note` y `tags` usan el centinela `SIN_CAMBIOS` para distinguir
+          "no tocar" de "dejar vacío".
+        - Si se reprograma un aviso ya enviado, vuelve a 'pending' y reinicia
+          el ciclo de reintentos, igual que al posponer.
+        - La fecha base de la recurrencia se actualiza a la nueva.
+        """
+        if description is not None:
+            description = description.strip()
+            if not description:
+                raise ValueError("La descripción no puede quedar vacía.")
+            if len(description) > 500:
+                raise ValueError("La descripción no puede superar los 500 caracteres.")
+
+        if note is not SIN_CAMBIOS:
+            if note is not None and len(note) > 1000:
+                raise ValueError("La nota no puede superar los 1000 caracteres.")
+
+        if tags is not SIN_CAMBIOS:
+            if tags is not None and len(tags) > 10:
+                raise ValueError("Puedes asignar un máximo de 10 etiquetas.")
+
+        async with self.connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            cur = await db.execute(
+                """
+                SELECT description, due_at FROM reminders
+                WHERE id=? AND user_id=? AND status IN ('pending', 'notified')
+                """,
+                (reminder_id, user_id),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                await db.rollback()
+                return False
+
+            new_description = (
+                description if description is not None else row["description"]
+            )
+
+            campos = ["description=?"]
+            valores: list = [new_description]
+
+            if note is not SIN_CAMBIOS:
+                campos.append("note=?")
+                valores.append(note or None)
+
+            if tags is not SIN_CAMBIOS:
+                campos.append("tags=?")
+                valores.append(",".join(tags or []))
+
+            if due_at is not None:
+                new_due_at = due_at.astimezone(timezone.utc).isoformat()
+                campos += [
+                    "due_at=?", "status='pending'",
+                    "notified_at=NULL", "retry_count=0", "active_message_id=NULL",
+                ]
+                valores.append(new_due_at)
+                valores.append(new_due_at)
+                campos.append(
+                    "recurrence_at=CASE WHEN recurrence IS NOT NULL THEN ? ELSE recurrence_at END"
+                )
+            else:
+                new_due_at = row["due_at"]
+
+            valores += [reminder_id, user_id]
+            await db.execute(
+                f"UPDATE reminders SET {', '.join(campos)} WHERE id=? AND user_id=?",
+                tuple(valores),
+            )
+
+            await _record_event(
+                db,
+                reminder_id,
+                user_id,
+                "edited",
+                new_description,
+                row["due_at"],
+                new_due_at,
+            )
+            await db.commit()
+            return True
 
     async def due_reminders(self, now: datetime):
         async with self.connect() as db:

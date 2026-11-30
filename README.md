@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="Versión" src="https://img.shields.io/badge/versi%C3%B3n-1.1.1-2878d0?style=for-the-badge">
+  <img alt="Versión" src="https://img.shields.io/badge/versi%C3%B3n-1.1.2-2878d0?style=for-the-badge">
   <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-3776ab?style=for-the-badge&logo=python&logoColor=white">
   <img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-2496ed?style=for-the-badge&logo=docker&logoColor=white">
   <a href="https://hub.docker.com/r/valkm/recuerdame_bot"><img alt="Docker Hub" src="https://img.shields.io/docker/pulls/valkm/recuerdame_bot?style=for-the-badge&logo=docker&logoColor=white"></a>
@@ -130,13 +130,14 @@ Para fijar una versión, cambia `latest` por la etiqueta deseada, por ejemplo `v
 
 Abre el bot en Telegram y envía `/menu`. La guía de instalación completa y la configuración de Synology están más abajo.
 
-**Versión documentada:** v1.1.1 · Consulta el [historial de cambios](CHANGELOG.md).
+**Versión documentada:** v1.1.2 · Consulta el [historial de cambios](CHANGELOG.md).
 
 ## Funciones
 
 - Crear recordatorios escribiendo en lenguaje natural (Recuérdame comprar leche.... o con `/recordar`.
 - Repeticiones diarias, semanales y mensuales, con opciones para pausar, reactivar y cambiar la frecuencia.
-- Botones para completar, posponer o cancelar un recordatorio; las repeticiones de avisos sin respuesta se pueden configurar.
+- Botones para completar, posponer, editar o cancelar un recordatorio; las repeticiones de avisos sin respuesta se pueden configurar.
+- Edición de recordatorios desde el propio aviso (**✏️ Editar**) o con `/editar ID`: cambia descripción, fecha y hora conservando identificador, etiquetas, nota y periodicidad.
 - Posibilidad de cancelar varios eventos de una vez, con el comando `/cancelar` seguido de la ID, Ej, `/cancelar` 21,22,23
 - Notas, etiquetas y enlaces asociados a recordatorios.
 - Detección de información de lanzamientos al enviar algunas URL compatibles. La fecha extraída depende del contenido y los metadatos públicos de cada sitio; conviene confirmarla antes de crear el recordatorio.
@@ -239,22 +240,23 @@ Los comandos del menú nativo y de `/help` siguen este orden:
 | ---: | --- | --- |
 | 1 | `/menu` | Abrir el menú interactivo. |
 | 2 | `/recordar` | Crear un recordatorio. También puedes enviar directamente el texto sin comando. |
-| 3 | `/cancelar ID[, ID, ...]` | Cancelar uno o varios recordatorios, o detener recurrencias, conservando el historial. |
-| 4 | `/hoy` | Ver los recordatorios de hoy. |
-| 5 | `/semana` | Ver los próximos siete días. |
-| 6 | `/proximos` | Mostrar los próximos recordatorios ordenados por fecha. |
-| 7 | `/lista [#etiqueta]` | Mostrar recordatorios activos; opcionalmente filtrar por etiqueta. |
-| 8 | `/etiqueta ID #Libros #Casa` | Asignar o quitar etiquetas. |
-| 9 | `/nota ID texto` | Añadir o cambiar una nota. Usa `/nota ID borrar` para quitarla. |
-| 10 | `/frecuencia ID diaria\|semanal\|mensual` | Cambiar la periodicidad de una recurrencia. |
-| 11 | `/pausar ID` | Pausar una recurrencia. |
-| 12 | `/reactivar ID` | Reactivar una recurrencia pausada. |
-| 13 | `/historial [límite]` | Consultar acciones recientes (límite de 1 a 20; por defecto 15). |
-| 14 | `/estadisticas [días]` | Resumen de actividad (de 1 a 365 días; por defecto 30). |
-| 15 | `/salir` | Salir de una acción guiada en curso. |
-| 16 | `/help` | Ver ayuda y ejemplos. |
-| 17 | `/estado` | Consultar el estado del bot y la configuración de avisos persistentes. |
-| 18 | `/donate` | Información para apoyar voluntariamente el proyecto; no desbloquea funciones adicionales. |
+| 3 | `/editar ID` | Editar un recordatorio: descripción, fecha y hora. Conserva ID, etiquetas, nota y periodicidad. |
+| 4 | `/cancelar ID[, ID, ...]` | Cancelar uno o varios recordatorios, o detener recurrencias, conservando el historial. |
+| 5 | `/hoy` | Ver los recordatorios de hoy. |
+| 6 | `/semana` | Ver los próximos siete días. |
+| 7 | `/proximos` | Mostrar los próximos recordatorios ordenados por fecha. |
+| 8 | `/lista [#etiqueta]` | Mostrar recordatorios activos; opcionalmente filtrar por etiqueta. |
+| 9 | `/etiqueta ID #Libros #Casa` | Asignar o quitar etiquetas. |
+| 10 | `/nota ID texto` | Añadir o cambiar una nota. Usa `/nota ID borrar` para quitarla. |
+| 11 | `/frecuencia ID diaria\|semanal\|mensual` | Cambiar la periodicidad de una recurrencia. |
+| 12 | `/pausar ID` | Pausar una recurrencia. |
+| 13 | `/reactivar ID` | Reactivar una recurrencia pausada. |
+| 14 | `/historial [límite]` | Consultar acciones recientes (límite de 1 a 20; por defecto 15). |
+| 15 | `/estadisticas [días]` | Resumen de actividad (de 1 a 365 días; por defecto 30). |
+| 16 | `/salir` | Salir de una acción guiada en curso. |
+| 17 | `/help` | Ver ayuda y ejemplos. |
+| 18 | `/estado` | Consultar el estado del bot y la configuración de avisos persistentes. |
+| 19 | `/donate` | Información para apoyar voluntariamente el proyecto; no desbloquea funciones adicionales. |
 
 `/start` también abre el menú interactivo como alias de inicio.
 
@@ -264,6 +266,7 @@ Ejemplos:
 Recuérdame comprar leche mañana a las 18:30
 /recordar renovar certificado dentro de 20 días
 /recordar revisar copias cada semana #NAS nota: comprobar el último backup
+/editar 12
 /cancelar 22, 21, 20
 /proximos
 /lista #NAS
@@ -271,6 +274,19 @@ Recuérdame comprar leche mañana a las 18:30
 /etiqueta 12 #Libros
 /etiqueta 12 borrar
 ```
+
+### ✏️ Editar un recordatorio
+
+Pulsa **✏️ Editar** en el aviso del recordatorio o escribe `/editar ID`. Se abre un panel donde elegir:
+
+1. **📝 Cambiar descripción**
+2. **🗓 Cambiar fecha**
+3. **🕐 Cambiar hora**
+4. **🗒 Cambiar nota** (escribe `borrar` para quitarla)
+5. **🏷 Cambiar etiquetas** (por ejemplo `#casa #compras`, o `borrar` para quitarlas)
+6. **↩ Volver sin guardar**
+
+Los cambios se acumulan en un borrador y no se aplican hasta pulsar **💾 Guardar cambios**. Se conservan siempre el identificador y la periodicidad. Si el recordatorio ya se había avisado, al cambiar la fecha vuelve a quedar pendiente y se reinicia el ciclo de reintentos.
 
 Si no indicas una hora, el bot usa las **09:00** en la zona horaria configurada.
 

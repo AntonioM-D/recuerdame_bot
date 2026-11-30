@@ -11,14 +11,17 @@ from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import CallbackQuery, Message
 
+from ..db import SIN_CAMBIOS
 from ..keyboards import (
+    created_keyboard,
+    edit_keyboard,
     menu_main_keyboard,
     menu_page_keyboard,
     postpone_keyboard,
     reminder_keyboard,
     url_confirmation_keyboard,
 )
-from ..services.parser import parse_reminder
+from ..services.parser import parse_date_value, parse_reminder, parse_time_value
 from ..services.url_metadata import extract_metadata, extract_url, is_standalone_url
 
 router = Router()
@@ -222,6 +225,17 @@ async def interactive_menu(callback: CallbackQuery, db, settings):
         await callback.answer()
         return
 
+    if data == "menu:detail:edit":
+        key = (callback.from_user.id, message.chat.id)
+        _edit_waiting[key] = "id"
+        await message.edit_text(
+            "✏️ <b>Editar un recordatorio</b>\n\n"
+            "Escribe el número del recordatorio que quieres cambiar (por ejemplo <code>12</code>).\n"
+            "Lo tienes en <code>/lista</code>. Usa /cancelar para salir."
+        )
+        await callback.answer()
+        return
+
     if data.startswith("menu:detail:"):
         key = data.rsplit(":", 1)[-1]
         details = {
@@ -234,6 +248,7 @@ async def interactive_menu(callback: CallbackQuery, db, settings):
             "series_cancel": ("🛑 Cancelar una serie", "Usa <code>/cancelar ID</code> para detener la recurrencia completa. El registro se conserva en el historial."),
             "tags": ("🏷 Etiquetas", "Al crear: añade <code>#libros</code>. Para sustituir etiquetas: <code>/etiqueta ID #libros #pelis</code>. Para borrar las de una tarea: <code>/etiqueta ID borrar</code>."),
             "notes": ("🗒 Notas", "Usa <code>/nota ID texto</code> para añadir o cambiar una nota; <code>/nota ID borrar</code> la elimina."),
+            "edit": ("✏️ Editar un recordatorio", "Usa <code>/editar ID</code> o pulsa el botón <b>✏️ Editar</b> en el aviso. Puedes cambiar la descripción, la fecha y la hora; se conservan el ID, las etiquetas, la nota y la periodicidad. Nada se guarda hasta que pulses <b>Guardar</b>."),
             "cancel": ("✖ Cancelar un recordatorio", "Usa <code>/cancelar ID</code> o el botón Cancelar de su notificación. La acción conserva el registro."),
             "commands": ("⌨️ Comandos", "El menú nativo de Telegram muestra los comandos disponibles. También puedes escribir <code>/help</code> para ver la guía completa."),
             "time": ("🕰 Fechas y horas", "Si omites la hora, se usan las 09:00 de Europe/Madrid. Puedes escribir, por ejemplo, <code>el viernes a las 18:30</code> o <code>dentro de 2 semanas</code>."),
@@ -246,7 +261,7 @@ async def interactive_menu(callback: CallbackQuery, db, settings):
             "create": "create", "url": "create",
             "pause": "recurrence", "resume": "recurrence",
             "frequency": "recurrence", "complete": "recurrence", "series_cancel": "recurrence",
-            "tags": "organize", "notes": "organize", "cancel": "organize",
+            "tags": "organize", "notes": "organize", "cancel": "organize", "edit": "organize",
             "commands": "help", "time": "help",
         }[key]
         await message.edit_text(
@@ -373,6 +388,7 @@ async def help_command(message: Message):
         "<b>Comandos:</b>\n"
         "/menu — abrir el menú interactivo\n"
         "/recordar — crear un recordatorio\n"
+        "/editar ID — cambiar descripción, fecha u hora\n"
         "/cancelar ID — cancelar uno\n"
         "/hoy — ver los recordatorios de hoy\n"
         "/semana — ver los próximos siete días\n"
@@ -948,7 +964,8 @@ async def create_reminder(message: Message, raw: str, db, settings):
             f"🗓 {format_dt(due_at)}{recurrence_text}"
             + (f"\n🏷 {escape(display_tags(tags))}" if tags else "")
             + (f"\n🗒 {escape(note)}" if note else "")
-            + (f'\n🔗 <a href="{escape(url, quote=True)}">Abrir enlace</a>' if url else "")
+            + (f'\n🔗 <a href="{escape(url, quote=True)}">Abrir enlace</a>' if url else ""),
+            reply_markup=created_keyboard(reminder_id),
         )
     except ValueError as exc:
         await message.answer(f"⚠️ {exc}")
@@ -1025,6 +1042,332 @@ async def receive_custom_delay(message: Message, db, settings):
         ),
         reply_markup=None,
     )
+
+
+# ==========================================================================
+# Edición de recordatorios (v1.1.2)
+# ==========================================================================
+# Borradores en memoria: nada se escribe en la base hasta confirmar.
+_edit_drafts: dict[tuple[int, int], dict] = {}
+_edit_waiting: dict[tuple[int, int], str] = {}
+
+RECURRENCE_LABELS = {
+    "daily": "Diaria",
+    "weekly": "Semanal",
+    "monthly": "Mensual",
+}
+
+EDIT_PROMPTS = {
+    "desc": (
+        "📝 Escribe la nueva descripción del recordatorio.\n"
+        "Usa /cancelar para volver sin cambios."
+    ),
+    "date": (
+        "🗓 Escribe la nueva fecha: «15/12/2026», «mañana», «el lunes» o «15/12».\n"
+        "Usa /cancelar para volver sin cambios."
+    ),
+    "time": (
+        "🕐 Escribe la nueva hora: «18:30», «9h» o «mediodía».\n"
+        "Usa /cancelar para volver sin cambios."
+    ),
+    "note": (
+        "🗒 Escribe la nueva nota del recordatorio.\n"
+        "Para quitarla, escribe «borrar». Usa /cancelar para volver sin cambios."
+    ),
+    "tags": (
+        "🏷 Escribe las etiquetas separadas por espacios, por ejemplo «#casa #compras».\n"
+        "Para quitarlas todas, escribe «borrar». Usa /cancelar para volver sin cambios."
+    ),
+}
+
+
+def _nuevo_borrador(row, timezone_name: str) -> dict:
+    etiquetas = stored_tags(row["tags"])
+    nota = row["note"] or ""
+    return {
+        "id": row["id"],
+        "description": row["description"],
+        "due_at": local_dt(row["due_at"], timezone_name),
+        "original_description": row["description"],
+        "original_due_at": local_dt(row["due_at"], timezone_name),
+        "note": nota,
+        "original_note": nota,
+        "tags": etiquetas,
+        "original_tags": list(etiquetas),
+        "recurrence": row["recurrence"],
+        "panel_message_id": None,
+    }
+
+
+def _hay_cambios(draft: dict) -> bool:
+    return (
+        draft["description"] != draft["original_description"]
+        or draft["due_at"] != draft["original_due_at"]
+        or draft["note"] != draft["original_note"]
+        or draft["tags"] != draft["original_tags"]
+    )
+
+
+def _panel_edicion(draft: dict) -> str:
+    lineas = [f"✏️ <b>Editando el recordatorio #{draft['id']}</b>", ""]
+
+    if draft["description"] != draft["original_description"]:
+        lineas.append(f"📝 <b>{escape(draft['description'])}</b> <i>(sin guardar)</i>")
+    else:
+        lineas.append(f"📝 {escape(draft['description'])}")
+
+    if draft["due_at"] != draft["original_due_at"]:
+        lineas.append(f"🗓 <b>{format_dt(draft['due_at'])}</b> <i>(sin guardar)</i>")
+    else:
+        lineas.append(f"🗓 {format_dt(draft['due_at'])}")
+
+    recurrencia = RECURRENCE_LABELS.get(draft["recurrence"])
+    if recurrencia:
+        lineas.append(f"🔁 {recurrencia} (se conserva)")
+
+    etiquetas = draft["tags"]
+    if etiquetas != draft["original_tags"]:
+        texto_tags = escape(display_tags(etiquetas)) if etiquetas else "sin etiquetas"
+        lineas.append(f"🏷 <b>{texto_tags}</b> <i>(sin guardar)</i>")
+    elif etiquetas:
+        lineas.append(f"🏷 {escape(display_tags(etiquetas))}")
+
+    if draft["note"] != draft["original_note"]:
+        texto_nota = escape(draft["note"]) if draft["note"] else "sin nota"
+        lineas.append(f"🗒 <b>{texto_nota}</b> <i>(sin guardar)</i>")
+    elif draft["note"]:
+        lineas.append(f"🗒 {escape(draft['note'])}")
+
+    lineas.append("")
+    if _hay_cambios(draft):
+        lineas.append(
+            "Pulsa <b>💾 Guardar cambios</b> para aplicarlos, o <b>↩ Volver</b> para descartarlos."
+        )
+    else:
+        lineas.append("Elige qué quieres cambiar. Nada se guarda hasta que confirmes.")
+    return "\n".join(lineas)
+
+
+async def _pintar_panel(bot, draft: dict, chat_id: int) -> None:
+    texto = _panel_edicion(draft)
+    markup = edit_keyboard(draft["id"], _hay_cambios(draft))
+    if draft.get("panel_message_id"):
+        try:
+            await bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=draft["panel_message_id"],
+                text=texto,
+                reply_markup=markup,
+            )
+            return
+        except Exception:
+            draft["panel_message_id"] = None
+    enviado = await bot.send_message(chat_id=chat_id, text=texto, reply_markup=markup)
+    draft["panel_message_id"] = enviado.message_id
+
+
+async def abrir_edicion(message: Message, row, settings) -> None:
+    key = (message.from_user.id, message.chat.id)
+    _edit_waiting.pop(key, None)
+    draft = _nuevo_borrador(row, settings.timezone)
+    _edit_drafts[key] = draft
+    await _pintar_panel(message.bot, draft, message.chat.id)
+
+
+@router.message(Command("editar"))
+async def edit_command(message: Message, db, settings):
+    partes = (message.text or "").split(maxsplit=1)
+    if len(partes) < 2 or not partes[1].strip():
+        await message.answer(
+            "Uso: <code>/editar ID</code>. El ID aparece en <code>/lista</code> y en cada aviso."
+        )
+        return
+
+    raw = partes[1].strip().lstrip("#")
+    if not raw.isdigit():
+        await message.answer("El identificador debe ser un número. Ejemplo: <code>/editar 12</code>.")
+        return
+
+    row = await db.get_reminder(int(raw), message.from_user.id)
+    if row is None:
+        await message.answer("No encuentro ese recordatorio activo. Consulta <code>/lista</code>.")
+        return
+
+    await abrir_edicion(message, row, settings)
+
+
+@router.callback_query(F.data.startswith("edit:"))
+async def callback_edit(callback: CallbackQuery, db, settings):
+    partes = (callback.data or "").split(":")
+    if len(partes) == 2:
+        accion, raw_id = "open", partes[1]
+    elif len(partes) == 3:
+        accion, raw_id = partes[1], partes[2]
+    else:
+        await callback.answer("Opción no válida.")
+        return
+
+    if not raw_id.isdigit() or callback.message is None:
+        await callback.answer("Opción no válida.")
+        return
+
+    reminder_id = int(raw_id)
+    row = await db.get_reminder(reminder_id, callback.from_user.id)
+    if row is None:
+        await callback.answer("Este recordatorio ya no está activo.", show_alert=True)
+        return
+
+    key = (callback.from_user.id, callback.message.chat.id)
+
+    if accion == "open":
+        await callback.answer()
+        await abrir_edicion(callback.message, row, settings)
+        return
+
+    draft = _edit_drafts.get(key)
+    if draft is None or draft["id"] != reminder_id:
+        draft = _nuevo_borrador(row, settings.timezone)
+        _edit_drafts[key] = draft
+
+    if accion in EDIT_PROMPTS:
+        _edit_waiting[key] = accion
+        await callback.answer()
+        await callback.message.answer(EDIT_PROMPTS[accion])
+        return
+
+    if accion == "cancel":
+        _edit_waiting.pop(key, None)
+        _edit_drafts.pop(key, None)
+        await callback.answer("Cambios descartados.")
+        await callback.message.edit_text(
+            f"↩ Edición cancelada. El recordatorio #{reminder_id} sigue como estaba."
+        )
+        return
+
+    if accion == "save":
+        nueva_fecha = draft["due_at"] if draft["due_at"] != draft["original_due_at"] else None
+        if nueva_fecha is not None and nueva_fecha <= datetime.now(
+            ZoneInfo(settings.timezone)
+        ):
+            await callback.answer("La nueva fecha ya ha pasado.", show_alert=True)
+            return
+        try:
+            # Solo se envian los campos que han cambiado.
+            cambios = {}
+            if draft["description"] != draft["original_description"]:
+                cambios["description"] = draft["description"]
+            if draft["note"] != draft["original_note"]:
+                cambios["note"] = draft["note"]
+            if draft["tags"] != draft["original_tags"]:
+                cambios["tags"] = draft["tags"]
+
+            ok = await db.update_reminder(
+                reminder_id,
+                callback.from_user.id,
+                description=cambios.get("description"),
+                due_at=nueva_fecha,
+                note=cambios.get("note", SIN_CAMBIOS),
+                tags=cambios.get("tags", SIN_CAMBIOS),
+            )
+        except ValueError as exc:
+            await callback.answer(str(exc), show_alert=True)
+            return
+
+        if not ok:
+            await callback.answer("No se pudo guardar el cambio.", show_alert=True)
+            return
+
+        _edit_waiting.pop(key, None)
+        _edit_drafts.pop(key, None)
+
+        fila = await db.get_reminder(reminder_id, callback.from_user.id)
+        texto = f"✅ <b>Recordatorio #{reminder_id} actualizado</b>\n\n"
+        texto += format_reminder_block(fila, settings.timezone) if fila else ""
+        await callback.message.edit_text(texto)
+        await callback.answer("Cambios guardados.")
+        return
+
+    await callback.answer("Opción no válida.")
+
+
+@router.message(F.text, lambda message: (message.from_user.id, message.chat.id) in _edit_waiting)
+async def receive_edit_value(message: Message, db, settings):
+    key = (message.from_user.id, message.chat.id)
+    campo = _edit_waiting.get(key)
+    if campo is None:
+        return
+
+    texto = (message.text or "").strip()
+
+    if texto.lower() in ("/cancelar", "/salir"):
+        _edit_waiting.pop(key, None)
+        _edit_drafts.pop(key, None)
+        await message.answer("↩ Edición cancelada.")
+        return
+
+    # Venir desde el menu "Organizar -> Editar": primero hay que pedir el ID.
+    if campo == "id":
+        raw = texto.lstrip("#")
+        if not raw.isdigit():
+            await message.answer(
+                "Escribe solo el número del recordatorio (por ejemplo <code>12</code>), "
+                "o /cancelar para salir."
+            )
+            return
+        row = await db.get_reminder(int(raw), message.from_user.id)
+        _edit_waiting.pop(key, None)
+        if row is None:
+            await message.answer("No encuentro ese recordatorio activo. Consulta <code>/lista</code>.")
+            return
+        await abrir_edicion(message, row, settings)
+        return
+
+    draft = _edit_drafts.get(key)
+    if draft is None:
+        _edit_waiting.pop(key, None)
+        return
+
+    try:
+        if campo == "desc":
+            if not texto:
+                raise ValueError("La descripción no puede quedar vacía.")
+            if len(texto) > 500:
+                raise ValueError("La descripción no puede superar los 500 caracteres.")
+            draft["description"] = texto
+        elif campo == "note":
+            if len(texto) > 1000:
+                raise ValueError("La nota no puede superar los 1000 caracteres.")
+            draft["note"] = "" if texto.lower() in ("borrar", "-") else texto
+        elif campo == "tags":
+            if texto.lower() in ("borrar", "-"):
+                draft["tags"] = []
+            else:
+                nuevas = extract_tags(texto)
+                if not nuevas:
+                    nuevas = [
+                        normalize_tag(t) for t in texto.replace(",", " ").split()
+                    ]
+                nuevas = [t for t in dict.fromkeys(nuevas) if t][:10]
+                if not nuevas:
+                    raise ValueError("No he reconocido etiquetas. Prueba «#casa #compras».")
+                draft["tags"] = nuevas
+        else:
+            if campo == "date":
+                nueva = parse_date_value(texto, settings.timezone, draft["due_at"])
+            else:
+                nueva = parse_time_value(texto, draft["due_at"])
+            # Se valida antes de tocar el borrador: una fecha pasada no lo modifica.
+            if nueva <= datetime.now(ZoneInfo(settings.timezone)):
+                raise ValueError(
+                    "Esa fecha y hora ya han pasado. Escribe otra o /cancelar."
+                )
+            draft["due_at"] = nueva
+    except ValueError as exc:
+        await message.answer(f"⚠️ {exc}\nPrueba otra vez o escribe /cancelar.")
+        return
+
+    _edit_waiting.pop(key, None)
+    await _pintar_panel(message.bot, draft, message.chat.id)
 
 
 @router.message(F.text)

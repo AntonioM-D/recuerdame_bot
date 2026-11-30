@@ -1,5 +1,17 @@
 # Historial de cambios
 
+## v1.1.2
+
+- Nueva funcionalidad: **editar recordatorios**.
+- Se puede editar desde el botón **✏️ Editar** en el aviso del recordatorio o con el comando `/editar ID`.
+- El mensaje de confirmación al crear un recordatorio incluye también el botón **✏️ Editar**.
+- El menú **Organizar → ✏️ Editar** pide el número del recordatorio y abre el panel, para quien navegue sin comandos.
+- Permite cambiar la descripción, la fecha, la hora, la nota y las etiquetas.
+- El recordatorio conserva su identificador, sus etiquetas, su nota y, si es recurrente, su periodicidad.
+- Nada se modifica hasta pulsar **💾 Guardar cambios**; **↩ Volver sin guardar** descarta el borrador.
+- Al reprogramar un aviso ya enviado, vuelve a quedar pendiente y se reinicia el ciclo de reintentos.
+- La edición queda registrada en el historial con la fecha anterior y la nueva.
+
 ## v1.1.1
 
 - Reorganizado el menú nativo de Telegram con los 18 comandos en un orden más intuitivo.
